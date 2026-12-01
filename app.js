@@ -441,7 +441,10 @@ function paint(){
 }
 function render(){
   if (raf) return;
-  raf = requestAnimationFrame(function(){ raf = 0; paint(); });
+  raf = 1;
+  var run = function(){ raf = 0; paint(); };
+  // Animation frames do not fire in a background tab, so fall back to a timer there.
+  if (document.visibilityState === 'visible') requestAnimationFrame(run); else setTimeout(run, 0);
 }
 
 /* ---------- invite links, clock, boot ---------- */
