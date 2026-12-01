@@ -1,18 +1,22 @@
 # On the Hook
 
-A shared accountability board for a group of friends. Everyone sets goals for
-the week, the day, or a single hour, checks them off, and sees everyone else's.
-Friends can nudge a goal you have not finished and give props on one you have.
+A minimal shared goal tracker for a group of friends. One screen: a week
+calendar, your list for the day, and your list for the week. Tap a friend's
+name to see theirs.
 
 ## How it works
 
 - **No accounts.** One private invite link opens the board. Each friend types a
   name once and that phone or laptop remembers them.
-- **Three time spans.** Week, Day, and an hour-by-hour timecard.
+- **Day and week goals.** Pick a day on the calendar and add goals for it, or
+  add goals for the whole week.
+- **Times.** Start a goal with a time, such as `3pm gym` or `14:00 lab`, and it
+  is placed at that hour and sorted in order.
+- **Friends.** Tap a name to see that person's lists. You can nudge a goal they
+  have not finished; they see who nudged them.
 - **Live.** Changes show up for everyone within a moment.
-- **Check-ins.** A short weekly feed of updates.
-- **Other devices.** "Use on another device" at the bottom of the page gives you
-  a personal link that signs in as you somewhere else. Do not share that one.
+- **Other devices.** Tap your name, then "Use on another device", for a personal
+  link that signs in as you somewhere else. Do not share that one.
 
 Anyone with the invite link can see the board and join it, so keep the link
 inside the group. The first person to join can remove people.

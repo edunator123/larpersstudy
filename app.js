@@ -52,65 +52,26 @@ var S = {
   sb:null, chan:null,
   code:LS.get('code'), token:LS.get('token'), group:null,
   status:'loading',          // loading | live | offline | nocode | badcode
-  members:[], goals:[], reacts:[], checkins:[],
+  members:[], goals:[], reacts:[],
   loaded:false, me:null,
-  view:'week', cursor:today(),
-  allHours:false, renaming:false, confirmRemove:null, confirmLeave:false, showKey:false,
+  who:null,                  // whose lists are on screen (null = mine)
+  cursor:today(),
+  menu:false, renaming:false, showKey:false, confirm:null,
   toast:null, nowHour:new Date().getHours()
 };
 var app = document.getElementById('app');
 var busy = new Set();
 var toastTimer = 0, raf = 0, lastSig = null, loading = false, dirty = false;
 
-/* ---------- example board, shown only until the first person joins ---------- */
-function exampleCtx(){
-  var t = today(), wk = weekKey(t), dk = dayKey(t), now = new Date().getHours();
-  var hrs = [Math.max(6, now-2), Math.max(7, now-1), Math.min(22, now+1)];
-  function g(id, owner, horizon, text, done, hour){
-    return {id:id, owner:owner, horizon:horizon, week:wk, period:horizon==='week'?wk:dk, hour:hour==null?null:hour, text:text, done:done, createdAt:+id.slice(1)};
-  }
-  return {
-    example:true, me:null,
-    members:[{id:'a',name:'Alex',joinedAt:1},{id:'b',name:'Sam',joinedAt:2},{id:'c',name:'Jordan',joinedAt:3}],
-    goals:[
-      g('g1','a','week','Finish the econ problem set',true), g('g2','a','week','Gym three times',false), g('g3','a','week','Send five internship emails',false),
-      g('g4','b','week','Outline the history paper',true), g('g5','b','week','Read two chapters of stats',true),
-      g('g6','a','day','Email the TA about office hours',true), g('g7','a','day','Run two miles',false),
-      g('g8','b','day','Draft the paper intro',false), g('g9','c','day','Laundry',true),
-      g('g10','a','hour','Lecture notes cleanup',true,hrs[0]), g('g11','a','hour','Library: stats review',false,hrs[2]),
-      g('g12','b','hour','Gym',true,hrs[1]), g('g13','c','hour','Group project call',false,hrs[2])
-    ],
-    reacts:[{goal:'g2',from:'b',kind:'nudge'},{goal:'g4',from:'a',kind:'props'}],
-    checkins:[
-      {id:'c1',from:'b',text:'Paper outline is done. Starting the intro tonight.',at:Date.now()-36e5},
-      {id:'c2',from:'a',text:'Behind on the gym. Going tomorrow at 8, hold me to it.',at:Date.now()-2*36e5}
-    ]
-  };
-}
-function useExample(){
-  if (S.status === 'nocode' || S.status === 'badcode') return true;
-  return S.loaded && S.members.length === 0;
-}
-function ctx(){
-  if (useExample()) return exampleCtx();
-  return {example:false, me:S.me, members:S.members, goals:S.goals, reacts:S.reacts, checkins:S.checkins};
-}
-function canAct(c){ return !c.example && !!S.me; }
-function isOwner(){ return !!(S.me && S.group && S.group.owner === S.me.id); }
-function nameOf(c, id){
-  for (var i=0;i<c.members.length;i++) if (c.members[i].id === id) return c.members[i].name || 'Someone';
-  return 'Someone';
-}
-
 /* ---------- data ---------- */
 function toast(msg){
   S.toast = msg; clearTimeout(toastTimer);
-  toastTimer = setTimeout(function(){ S.toast = null; render(); }, 5000);
+  toastTimer = setTimeout(function(){ S.toast = null; render(); }, 4500);
   render();
 }
 function setCode(code){ S.code = code; LS.set('code', code); }
 function setToken(tok){ S.token = tok; if (tok) LS.set('token', tok); else LS.del('token'); }
-function applyBoard(b){
+function applyBoard(b, tok){
   S.group = b.group || null;
   S.members = (b.members || []).map(function(m){ return {id:str(m.id,80), name:str(m.name,24).trim() || 'Someone', joinedAt:Number(m.joinedAt)||0}; });
   S.goals = (b.goals || []).map(function(x){
@@ -119,11 +80,11 @@ function applyBoard(b){
       hour: hz === 'hour' && hr >= 0 && hr <= 23 ? Math.floor(hr) : null,
       text:str(x.text,200), done:x.done === true, createdAt:Number(x.createdAt)||0};
   });
-  S.reacts = (b.reacts || []).map(function(r){ return {goal:str(r.goal,80), from:str(r.from,80), kind:r.kind === 'props' ? 'props' : 'nudge'}; });
-  S.checkins = (b.checkins || []).map(function(c){ return {id:str(c.id,80), from:str(c.from,80), text:str(c.text,500), at:Number(c.at)||0}; });
+  S.reacts = (b.reacts || []).map(function(r){ return {goal:str(r.goal,80), from:str(r.from,80)}; });
   S.me = null;
   if (b.me) for (var i=0;i<S.members.length;i++) if (S.members[i].id === b.me) S.me = S.members[i];
-  if (!S.me && S.token) setToken(null);          // this device was removed from the board
+  if (!S.me && tok) setToken(null);              // this device was removed from the board
+  if (S.who && !S.members.some(function(m){ return m.id === S.who; })) S.who = null;
 }
 function load(){
   if (!S.sb || !S.code) return Promise.resolve();
@@ -142,7 +103,7 @@ function load(){
     } else {
       var sig = JSON.stringify(res.data);
       var changed = sig !== lastSig || S.status !== 'live' || !S.loaded;
-      if (sig !== lastSig){ lastSig = sig; applyBoard(res.data || {}); }
+      if (sig !== lastSig){ lastSig = sig; applyBoard(res.data || {}, tok); }
       S.status = 'live'; S.loaded = true;
       subscribe();
       if (changed) render();
@@ -160,9 +121,9 @@ function subscribe(){
 }
 function explain(err){
   var m = (err && err.message) || '';
-  if (/not_member/.test(m)){ setToken(null); return 'This device is no longer on the board. Join again to keep going.'; }
+  if (/not_member/.test(m)){ setToken(null); return 'This device is no longer on the board. Join again.'; }
   if (/board_full/.test(m)) return 'This board is full (30 people).';
-  if (/too_many/.test(m)) return 'That is the limit for one week. Delete something to add more.';
+  if (/too_many/.test(m)) return 'That is the limit for one week. Delete something first.';
   if (/bad_code/.test(m)) return 'That invite link does not match a board.';
   if (/forbidden/.test(m)) return 'You can only change your own goals.';
   return "That didn't save. Check your connection and try again.";
@@ -201,24 +162,33 @@ function rename(name){
   once('me', function(){ return call('oth_rename', {p_token:S.token, p_name:name}); });
   render();
 }
-function removeMember(m){
-  S.confirmRemove = null;
-  once('m:'+m.id, function(){ return call('oth_remove_member', {p_token:S.token, p_member:m.id}); });
+function removeMember(id){
+  S.confirm = null; S.who = null;
+  var tok = S.token, self = S.me && S.me.id === id;
+  if (self) S.menu = false;
+  once('m:'+id, function(){ return call('oth_remove_member', {p_token:tok, p_member:id}); });
   render();
 }
-function leave(){
-  S.confirmLeave = false; S.showKey = false;
-  if (!S.me) return;
-  var id = S.me.id, tok = S.token;
-  once('me', function(){ return call('oth_remove_member', {p_token:tok, p_member:id}); });
-  render();
+// "3pm gym", "9 am call mom", "14:00 lab" become a timed goal for that hour.
+function parseTime(text){
+  var m = /^(\d{1,2})(?::00)?\s*([ap])\.?m\.?\s+(\S.*)$/i.exec(text);
+  if (m){
+    var hr = Number(m[1]);
+    if (hr >= 1 && hr <= 12) return {hour:(hr % 12) + (m[2].toLowerCase() === 'p' ? 12 : 0), text:m[3]};
+  }
+  m = /^([01]?\d|2[0-3]):00\s+(\S.*)$/.exec(text);
+  if (m) return {hour:Number(m[1]), text:m[2]};
+  return null;
 }
-function addGoal(horizon, text, hour){
+function addGoal(scope, text){
   text = text.trim().slice(0,200);
   if (!text || !S.me) return;
-  var wk = weekKey(S.cursor);
-  call('oth_add_goal', {p_token:S.token, p_horizon:horizon, p_week:wk, p_period:horizon === 'week' ? wk : dayKey(S.cursor),
-    p_hour:horizon === 'hour' ? hour : null, p_text:text});
+  var wk = weekKey(S.cursor), horizon = scope, hour = null;
+  if (scope === 'day'){
+    var t = parseTime(text);
+    if (t){ horizon = 'hour'; hour = t.hour; text = t.text; }
+  }
+  call('oth_add_goal', {p_token:S.token, p_horizon:horizon, p_week:wk, p_period:scope === 'week' ? wk : dayKey(S.cursor), p_hour:hour, p_text:text});
 }
 function toggleGoal(g){
   once('g:'+g.id, function(){
@@ -235,33 +205,21 @@ function deleteGoal(g){
     return call('oth_delete_goal', {p_token:S.token, p_goal:g.id});
   });
 }
-function react(g, kind){
+function nudge(g){
   if (!S.me) return;
   var me = S.me.id;
   once('r:'+g.id, function(){
     var had = S.reacts.some(function(r){ return r.goal === g.id && r.from === me; });
     S.reacts = S.reacts.filter(function(r){ return !(r.goal === g.id && r.from === me); });
-    if (!had) S.reacts.push({goal:g.id, from:me, kind:kind});
+    if (!had) S.reacts.push({goal:g.id, from:me});
     lastSig = null; render();
-    return call('oth_react', {p_token:S.token, p_goal:g.id, p_kind:kind});
-  });
-}
-function postCheckin(text){
-  text = text.trim().slice(0,500);
-  if (!text || !S.me) return;
-  call('oth_checkin', {p_token:S.token, p_week:weekKey(S.cursor), p_text:text});
-}
-function deleteCheckin(c){
-  once('c:'+c.id, function(){
-    S.checkins = S.checkins.filter(function(x){ return x.id !== c.id; });
-    lastSig = null; render();
-    return call('oth_delete_checkin', {p_token:S.token, p_id:c.id});
+    return call('oth_react', {p_token:S.token, p_goal:g.id, p_kind:'nudge'});
   });
 }
 function moveCursor(d){
   var before = weekKey(S.cursor);
   S.cursor = startOfDay(d);
-  if (weekKey(S.cursor) !== before){ S.goals = []; S.reacts = []; S.checkins = []; lastSig = null; load(); }
+  if (weekKey(S.cursor) !== before){ S.goals = []; S.reacts = []; lastSig = null; load(); }
   render();
 }
 function baseUrl(){ return location.origin + location.pathname; }
@@ -280,7 +238,7 @@ function useInvite(raw){
   if (m){ setCode(m[1]); setToken(m[2]); }
   else {
     m = /join=([A-Za-z0-9]{16,64})/.exec(raw) || /^([A-Za-z0-9]{16,64})$/.exec(raw);
-    if (!m){ toast('That does not look like an invite link. Paste the whole link your friend sent.'); return; }
+    if (!m){ toast('That does not look like an invite link. Paste the whole link.'); return; }
     if (m[1] !== S.code){ setCode(m[1]); setToken(null); }
   }
   S.status = 'loading'; S.loaded = false; lastSig = null;
@@ -290,316 +248,192 @@ function useInvite(raw){
 }
 
 /* ---------- derived ---------- */
-function goalsFor(c, mid, view){
-  var wk = weekKey(S.cursor), dk = dayKey(S.cursor);
-  return c.goals.filter(function(g){
-    if (g.owner !== mid) return false;
-    if (view === 'week') return g.horizon === 'week' && g.period === wk;
-    if (view === 'day') return g.horizon === 'day' && g.period === dk;
-    return g.horizon === 'hour' && g.period === dk;
-  }).sort(function(a,b){
-    return view === 'hours' ? (a.hour-b.hour) || (a.createdAt-b.createdAt) : a.createdAt-b.createdAt;
+function nameOf(id){
+  for (var i=0;i<S.members.length;i++) if (S.members[i].id === id) return S.members[i].name;
+  return 'Someone';
+}
+function viewed(){
+  var id = S.who || (S.me && S.me.id), i;
+  for (i=0;i<S.members.length;i++) if (S.members[i].id === id) return S.members[i];
+  return S.me || S.members[0] || null;
+}
+function dayGoals(mid, d){
+  var dk = dayKey(d);
+  return S.goals.filter(function(g){ return g.owner === mid && g.horizon !== 'week' && g.period === dk; }).sort(function(a,b){
+    var at = a.hour == null ? 99 : a.hour, bt = b.hour == null ? 99 : b.hour;
+    return (at-bt) || (a.createdAt-b.createdAt);
   });
 }
-function periodEnd(g){
-  var d = parseKey(g.period);
-  if (g.horizon === 'week') return addDays(d,7).getTime();
-  if (g.horizon === 'day') return addDays(d,1).getTime();
-  return d.getTime() + ((g.hour||0)+1)*36e5;
+function weekGoals(mid){
+  var wk = weekKey(S.cursor);
+  return S.goals.filter(function(g){ return g.owner === mid && g.horizon === 'week' && g.period === wk; }).sort(function(a,b){ return a.createdAt-b.createdAt; });
 }
-function isLate(g){ return !g.done && Date.now() >= periodEnd(g); }
-function orderedMembers(c){
-  var ms = c.members.slice();
-  if (c.me) ms.sort(function(a,b){ return (b.id === c.me.id) - (a.id === c.me.id); });
-  return ms;
+function count(gs){ return gs.filter(function(g){ return g.done; }).length+'/'+gs.length; }
+function isLate(g){
+  if (g.done || g.hour == null) return false;
+  return Date.now() >= parseKey(g.period).getTime() + (g.hour+1)*36e5;
 }
 
 /* ---------- views ---------- */
-function mastEl(c){
-  var pill;
-  if (S.status === 'nocode' || S.status === 'badcode') pill = ['', 'Preview'];
-  else if (S.status === 'offline') pill = ['bad', 'Offline'];
-  else if (S.status === 'loading') pill = ['', 'Connecting'];
-  else pill = ['live', 'Live'];
-  var who = h('div', {class:'who'}, h('span', {class:'pill '+pill[0]}, h('i'), pill[1]));
-  if (!c.example && S.me){
-    if (S.renaming){
-      who.appendChild(h('form', {class:'rename', onsubmit:function(e){ e.preventDefault(); rename(e.target.elements[0].value); }},
+function topEl(){
+  var dot = S.status === 'live' ? 'on' : S.status === 'offline' ? 'off' : '';
+  return h('header', {class:'top'},
+    h('h1', {text:'On the Hook'}),
+    S.me ? h('button', {type:'button', class:'me', 'aria-expanded':String(S.menu), onclick:function(){ S.menu = !S.menu; S.renaming = false; S.showKey = false; S.confirm = null; render(); }},
+      h('span', {class:'dot '+dot, title:S.status === 'live' ? 'Connected' : 'Not connected'}), S.me.name) : null);
+}
+function menuEl(){
+  var rows = [];
+  rows.push(S.renaming
+    ? h('form', {class:'inline', onsubmit:function(e){ e.preventDefault(); rename(document.getElementById('rename-name').value); }},
         h('label', {class:'sr', for:'rename-name', text:'Your name'}),
-        h('input', {id:'rename-name', 'data-keep':true, maxlength:'24', value:S.me.name, autocomplete:'off'}),
-        h('button', {type:'submit', text:'Save'})));
-    } else {
-      who.appendChild(h('button', {type:'button', class:'mebtn', title:'Change your name', onclick:function(){ S.renaming = true; render(); }}, 'You are '+S.me.name));
-    }
+        h('input', {id:'rename-name', class:'field', 'data-keep':true, maxlength:'24', value:S.me.name, autocomplete:'off'}),
+        h('button', {type:'submit', class:'link', text:'Save'}))
+    : h('div', {class:'mrow'}, h('button', {type:'button', class:'link', onclick:function(){ S.renaming = true; render(); }}, 'Change my name')));
+  rows.push(h('div', {class:'mrow'},
+    h('button', {type:'button', class:'link', onclick:function(){ copy(inviteLink(), 'Invite link copied.'); }}, 'Copy invite link'),
+    h('p', {text:'Send it to friends. Anyone with it can see the board.'})));
+  if (S.showKey){
+    rows.push(h('div', {style:'display:grid;gap:8px'},
+      h('label', {class:'sr', for:'key-link', text:'Your personal link'}),
+      h('input', {id:'key-link', class:'field box', readonly:true, value:keyLink(), onfocus:function(e){ e.target.select(); }}),
+      h('p', {class:'note', text:'This link signs in as you. Open it on your other device. Do not send it to anyone.'}),
+      h('div', null, h('button', {type:'button', class:'link', onclick:function(){ copy(keyLink(), 'Personal link copied.'); }}, 'Copy'))));
+  } else {
+    rows.push(h('div', {class:'mrow'},
+      h('button', {type:'button', class:'link', onclick:function(){ S.showKey = true; render(); }}, 'Use on another device'),
+      h('p', {text:'Sign in as you on a second phone or laptop.'})));
   }
-  return h('header', {class:'mast'}, h('div', {class:'wrap'},
-    h('div', null, h('h1', {class:'mark', text:'On the Hook'}), h('p', {class:'tag', text:'Say it. Do it. Get checked.'})),
-    who));
+  rows.push(S.confirm === 'leave'
+    ? h('div', {class:'mrow'}, h('p', {text:'Leave and delete your goals for everyone?'}),
+        h('button', {type:'button', class:'link danger', onclick:function(){ removeMember(S.me.id); }}, 'Yes, leave'),
+        h('button', {type:'button', class:'link quiet', onclick:function(){ S.confirm = null; render(); }}, 'Cancel'))
+    : h('div', {class:'mrow'}, h('button', {type:'button', class:'link quiet', onclick:function(){ S.confirm = 'leave'; render(); }}, 'Leave the board')));
+  return h('section', {class:'menu', 'aria-label':'Settings'}, rows);
+}
+function peopleEl(v){
+  if (S.members.length < 2) return null;
+  var ms = S.members.slice();
+  if (S.me) ms.sort(function(a,b){ return (b.id === S.me.id) - (a.id === S.me.id); });
+  return h('nav', {class:'people', 'aria-label':'People'}, ms.map(function(m){
+    var gs = dayGoals(m.id, S.cursor), mine = S.me && m.id === S.me.id;
+    return h('button', {type:'button', class:'person'+(v && v.id === m.id ? ' on' : ''), 'aria-pressed':String(!!(v && v.id === m.id)),
+      onclick:function(){ S.who = mine ? null : m.id; S.confirm = null; render(); }},
+      mine ? 'You' : m.name, gs.length ? h('small', {text:count(gs)}) : null);
+  }));
+}
+function calEl(v){
+  var mon = monday(S.cursor), t = today(), days = [];
+  for (var i=0;i<7;i++){
+    (function(d){
+      var gs = v ? dayGoals(v.id, d) : [], done = gs.filter(function(g){ return g.done; }).length;
+      var cls = 'day'+(sameDay(d,t) ? ' today' : '')+(sameDay(d,S.cursor) ? ' sel' : '')+(gs.length ? (done === gs.length ? ' has all' : ' has') : '');
+      days.push(h('button', {type:'button', class:cls, 'aria-pressed':String(sameDay(d,S.cursor)),
+        'aria-label':DOW[d.getDay()]+', '+md(d)+(gs.length ? ', '+done+' of '+gs.length+' done' : ''),
+        onclick:function(){ moveCursor(d); }},
+        h('span', {class:'w', text:DOW[d.getDay()].charAt(0)}), h('span', {class:'n', text:String(d.getDate())}), h('span', {class:'m'})));
+    })(addDays(mon,i));
+  }
+  var FULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  return h('section', {class:'cal', 'aria-label':'Week'},
+    h('div', {class:'calhead'},
+      h('span', {class:'month', text:FULL[S.cursor.getMonth()]+' '+S.cursor.getFullYear()}),
+      h('div', {class:'calnav'},
+        sameDay(S.cursor, t) ? null : h('button', {type:'button', class:'todaybtn', onclick:function(){ moveCursor(today()); }}, 'Today'),
+        h('button', {type:'button', class:'arrow', 'aria-label':'Previous week', onclick:function(){ moveCursor(addDays(S.cursor,-7)); }}, '‹'),
+        h('button', {type:'button', class:'arrow', 'aria-label':'Next week', onclick:function(){ moveCursor(addDays(S.cursor,7)); }}, '›'))),
+    h('div', {class:'days'}, days));
+}
+function itemEl(g, mine){
+  var nudgers = [], iDid = false;
+  S.reacts.forEach(function(r){
+    if (r.goal !== g.id) return;
+    if (S.me && r.from === S.me.id) iDid = true; else nudgers.push(nameOf(r.from));
+  });
+  var check = mine
+    ? h('button', {type:'button', class:'check', 'aria-pressed':String(g.done), 'aria-label':(g.done ? 'Mark not done: ' : 'Mark done: ')+g.text, onclick:function(){ toggleGoal(g); }})
+    : h('span', {class:'check', role:'img', 'aria-label':g.done ? 'Done' : 'Not done'});
+  var act = null;
+  if (mine) act = h('button', {type:'button', class:'del', 'aria-label':'Delete: '+g.text, onclick:function(){ deleteGoal(g); }}, '×');
+  else if (S.me && !g.done) act = h('button', {type:'button', class:'nudge', 'aria-pressed':String(iDid), onclick:function(){ nudge(g); }}, iDid ? 'Nudged' : 'Nudge');
+  return h('li', {class:'item'+(g.done ? ' done' : '')},
+    check,
+    h('span', {class:'txt'},
+      g.hour != null ? h('span', {class:'time'+(isLate(g) ? ' late' : ''), text:hourLabel(g.hour)}) : null,
+      g.text,
+      mine && !g.done && nudgers.length ? h('span', {class:'sub', text:listNames(nudgers)+' nudged you'}) : null),
+    act);
+}
+function listEl(title, gs, mine, scope, key, hint, emptyText){
+  var id = 'add-'+scope+'-'+key;
+  return h('section', {class:'sec'},
+    h('h2', null, title, gs.length ? h('span', {text:count(gs)}) : null),
+    gs.length ? h('ul', null, gs.map(function(g){ return itemEl(g, mine); })) : (mine ? null : h('p', {class:'none', text:emptyText})),
+    mine ? h('form', {class:'add', onsubmit:function(e){ e.preventDefault(); var el = document.getElementById(id); var v = el.value; el.value = ''; addGoal(scope, v); }},
+      h('span', {class:'plus', 'aria-hidden':'true', text:'+'}),
+      h('label', {class:'sr', for:id, text:'Add a goal: '+title}),
+      h('input', {id:id, class:'field', 'data-keep':true, maxlength:'200', autocomplete:'off', enterkeyhint:'done', placeholder:hint}),
+      h('button', {type:'submit', class:'addbtn', text:'Add'})) : null);
 }
 function gateEl(){
   var bad = S.status === 'badcode';
-  return h('section', {class:'gate', 'aria-labelledby':'gate-h'},
-    h('h2', {id:'gate-h', text:bad ? 'That link did not work' : 'You need an invite'}),
-    h('p', {text:bad ? 'The invite link does not match a board. Ask your friend to send it again, then paste it here.'
-      : 'On the Hook is a private board for a group of friends. Ask a friend on the board for the invite link, then open it or paste it here. Below is an example of what a board looks like.'}),
+  return h('section', {class:'card'},
+    h('h2', {text:bad ? 'That link did not work.' : 'You need an invite link.'}),
+    h('p', {text:bad ? 'Ask your friend to send it again, then paste it here.' : 'This is a private board for a group of friends. Paste the link one of them sent you.'}),
     h('form', {onsubmit:function(e){ e.preventDefault(); useInvite(document.getElementById('gate-link').value); }},
-      h('div', {class:'field'}, h('label', {for:'gate-link', text:'Invite link'}),
-        h('input', {id:'gate-link', class:'inp', 'data-keep':true, autocomplete:'off', placeholder:'Paste the link here'})),
-      h('button', {type:'submit', class:'btn', text:'Open the board'})));
-}
-function noticeEl(){
-  if (S.status === 'offline') return h('p', {class:'notice bad', text:S.loaded ? 'Lost the connection. What you see may be out of date. Still trying.' : "Can't reach the board. Check your connection. Still trying."});
-  return null;
+      h('label', {class:'sr', for:'gate-link', text:'Invite link'}),
+      h('input', {id:'gate-link', class:'field', 'data-keep':true, autocomplete:'off', placeholder:'Paste invite link'}),
+      h('button', {type:'submit', class:'go', text:'Open'})));
 }
 function joinEl(){
-  return h('section', {class:'join', 'aria-labelledby':'join-h'},
-    h('h2', {id:'join-h', text:'Put your name on the board'}),
-    h('p', {text:'Everyone who joins gets a card. You set your goals for the week, the day, or the hour. Your friends see them, nudge you when you stall, and see every one you check off.'}),
+  var names = S.members.map(function(m){ return m.name; });
+  return h('section', {class:'card'},
+    h('h2', {text:'What should we call you?'}),
+    h('p', {text:names.length ? 'On the board: '+listNames(names)+'. If one of those is you on another device, use "Use on another device" there instead of joining twice.'
+      : 'You are the first one here. Add your goals, then invite your friends.'}),
     h('form', {onsubmit:function(e){ e.preventDefault(); join(document.getElementById('join-name').value); }},
-      h('div', {class:'field'}, h('label', {for:'join-name', text:'Your name'}),
-        h('input', {id:'join-name', class:'inp', 'data-keep':true, maxlength:'24', autocomplete:'off', placeholder:'First name or nickname'})),
-      h('button', {type:'submit', class:'btn', text:'Join the board'})),
-    S.members.length ? h('p', {text:'Already joined on another phone or laptop? Do not join twice. On that device, open "Use on another device" at the bottom of the page and open that link here.'}) : null);
-}
-function navEl(){
-  var tabs = [['week','Week'],['day','Day'],['hours','Hours']];
-  var t = today(), lbl, flag = null, step = S.view === 'week' ? 7 : 1;
-  if (S.view === 'week'){
-    var mon = monday(S.cursor), sun = addDays(mon,6);
-    lbl = 'Week of '+md(mon)+' to '+md(sun);
-    if (weekKey(t) === weekKey(S.cursor)) flag = 'This week';
-  } else {
-    lbl = DOW[S.cursor.getDay()]+', '+md(S.cursor);
-    if (sameDay(t, S.cursor)) flag = 'Today';
-  }
-  return h('nav', {class:'nav', 'aria-label':'Time span'},
-    h('div', {class:'tabs'}, tabs.map(function(x){
-      return h('a', {href:'#'+x[0], class:'tab'+(S.view === x[0] ? ' on' : ''), 'aria-current':S.view === x[0] ? 'page' : null, text:x[1]});
-    })),
-    h('div', {class:'period'},
-      h('button', {type:'button', class:'step', 'aria-label':S.view === 'week' ? 'Previous week' : 'Previous day', onclick:function(){ moveCursor(addDays(S.cursor,-step)); }}, '‹'),
-      h('span', {class:'lbl'}, lbl, flag ? h('em', {text:flag}) : null),
-      h('button', {type:'button', class:'step', 'aria-label':S.view === 'week' ? 'Next week' : 'Next day', onclick:function(){ moveCursor(addDays(S.cursor,step)); }}, '›'),
-      flag ? null : h('button', {type:'button', class:'btn ghost sm', onclick:function(){ moveCursor(today()); }}, S.view === 'week' ? 'Back to this week' : 'Back to today')));
-}
-function tallyEl(c){
-  var title = S.view === 'week' ? 'Weekly goals' : S.view === 'day' ? 'Daily goals' : 'Hour blocks';
-  var rows = orderedMembers(c).map(function(m){
-    var gs = goalsFor(c, m.id, S.view), done = gs.filter(function(g){ return g.done; }).length;
-    return {m:m, gs:gs, done:done, left:gs.length-done};
-  }).sort(function(a,b){
-    var pa = a.gs.length ? a.done/a.gs.length : -1, pb = b.gs.length ? b.done/b.gs.length : -1;
-    return pb-pa || b.done-a.done;
-  });
-  return h('section', {class:'tally', 'aria-labelledby':'tally-h'},
-    h('h2', {id:'tally-h', text:title+': who is on the hook'}),
-    rows.map(function(r){
-      var chip = !r.gs.length ? h('span', {class:'chip none', text:'Nothing set'})
-        : r.left === 0 ? h('span', {class:'chip clear', text:'Off the hook'})
-        : h('span', {class:'chip hook', text:r.left+' to go'});
-      return h('div', {class:'trow'},
-        h('span', {class:'tname'}, r.m.name, c.me && c.me.id === r.m.id ? h('span', {class:'you', text:'You'}) : null),
-        h('span', {class:'segs', role:'img', 'aria-label':r.done+' of '+r.gs.length+' done'},
-          r.gs.map(function(g){ return h('span', {class:'seg'+(g.done ? ' d' : isLate(g) ? ' l' : '')}); })),
-        h('span', {class:'tnum'}, String(r.done), h('small', {text:'/'+r.gs.length})),
-        chip);
-    }));
-}
-function goalRow(c, g, mine){
-  var can = canAct(c), late = isLate(g);
-  var nudges = [], props = [], iDid = false;
-  c.reacts.forEach(function(r){
-    if (r.goal !== g.id) return;
-    var who = c.me && r.from === c.me.id ? 'you' : nameOf(c, r.from);
-    if (c.me && r.from === c.me.id) iDid = true;
-    (r.kind === 'props' ? props : nudges).push(who);
-  });
-  var punch = mine && can
-    ? h('button', {type:'button', class:'punch', 'aria-pressed':String(g.done), 'aria-label':(g.done ? 'Mark not done: ' : 'Mark done: ')+g.text, onclick:function(){ toggleGoal(g); }})
-    : h('span', {class:'punch', role:'img', 'aria-label':g.done ? 'Done' : 'Not done'});
-  var meta = null;
-  if (!g.done && nudges.length) meta = h('span', {class:'gmeta nudged', text:'Nudged by '+listNames(nudges)});
-  else if (g.done && props.length) meta = h('span', {class:'gmeta props', text:'Props from '+listNames(props)});
-  var act = null;
-  if (can && mine) act = h('button', {type:'button', class:'x', 'aria-label':'Delete: '+g.text, onclick:function(){ deleteGoal(g); }}, '×');
-  else if (can) act = g.done
-    ? h('button', {type:'button', class:'act', 'aria-pressed':String(iDid), onclick:function(){ react(g,'props'); }}, 'Props')
-    : h('button', {type:'button', class:'act', 'aria-pressed':String(iDid), onclick:function(){ react(g,'nudge'); }}, iDid ? 'Nudged' : 'Nudge');
-  return h('li', {class:'goal'+(g.done ? ' done' : '')+(late ? ' late' : '')},
-    punch,
-    h('div', {class:'gbody'}, h('span', {class:'gtext', text:g.text}), late ? h('span', {class:'stamp', text:'Missed'}) : null, meta),
-    act);
-}
-function dayStrip(c, m){
-  var mon = monday(S.cursor), t = today(), out = [];
-  for (var i=0;i<7;i++){
-    (function(d){
-      var dk = dayKey(d);
-      var gs = c.goals.filter(function(g){ return g.owner === m.id && g.horizon !== 'week' && g.period === dk; });
-      var done = gs.filter(function(g){ return g.done; }).length;
-      var cls = !gs.length ? '' : done === gs.length ? ' all' : done ? ' some' : d < t ? ' missed' : '';
-      var say = DOW[d.getDay()]+': '+(gs.length ? done+' of '+gs.length+' done' : 'nothing set');
-      out.push(h('button', {type:'button', class:'dayb'+cls+(sameDay(d,t) ? ' today' : ''), 'aria-label':say, title:say,
-        disabled:c.example, onclick:function(){ S.cursor = d; location.hash = 'day'; S.view = 'day'; render(); }},
-        DOW[d.getDay()].charAt(0), h('i')));
-    })(addDays(mon,i));
-  }
-  return h('div', {class:'days'}, out);
-}
-function cardEl(c, m){
-  var mine = !!(c.me && c.me.id === m.id), can = canAct(c);
-  var gs = goalsFor(c, m.id, S.view), done = gs.filter(function(g){ return g.done; }).length;
-  var span = S.view === 'week' ? 'week' : 'day';
-  var key = S.view === 'week' ? weekKey(S.cursor) : dayKey(S.cursor);
-  var list = gs.length
-    ? h('ul', {class:'goals'}, gs.map(function(g){ return goalRow(c, g, mine); }))
-    : h('div', {class:'goals'}, h('p', {class:'empty', text:mine ? 'Nothing set for this '+span+' yet. Add your first goal below.' : 'Nothing set for this '+span+'.'}));
-  var foot = null;
-  if (S.view === 'day'){
-    var hb = goalsFor(c, m.id, 'hours');
-    if (hb.length) foot = h('div', {class:'cfoot'}, h('a', {class:'inline', href:'#hours', text:hb.filter(function(g){ return g.done; }).length+' of '+hb.length+' hour blocks done'}));
-  }
-  var rm = null;
-  if (!c.example && isOwner() && !mine){
-    rm = S.confirmRemove === m.id
-      ? h('div', {class:'cfoot'}, 'Remove '+m.name+' and their goals?',
-          h('button', {type:'button', class:'linkbtn', onclick:function(){ removeMember(m); }}, 'Yes, remove'),
-          h('button', {type:'button', class:'linkbtn', onclick:function(){ S.confirmRemove = null; render(); }}, 'Cancel'))
-      : h('div', {class:'cfoot'}, h('button', {type:'button', class:'linkbtn', onclick:function(){ S.confirmRemove = m.id; render(); }}, 'Remove from board'));
-  }
-  var add = null;
-  if (mine && can){
-    var id = 'add-'+key;
-    add = h('form', {class:'add', onsubmit:function(e){ e.preventDefault(); var el = document.getElementById(id); var v = el.value; el.value = ''; addGoal(S.view === 'week' ? 'week' : 'day', v); }},
-      h('label', {class:'sr', for:id, text:'New goal for this '+span}),
-      h('input', {id:id, class:'inp', 'data-keep':true, maxlength:'200', autocomplete:'off', placeholder:S.view === 'week' ? 'A goal for this week' : 'A goal for this day'}),
-      h('button', {type:'submit', class:'btn', text:'Add'}));
-  }
-  return h('article', {class:'tcard'+(mine ? ' me' : '')},
-    h('div', {class:'chead'},
-      h('h3', null, m.name, mine ? h('span', {class:'you', text:'You'}) : null),
-      h('span', {class:'cnum', text:done+'/'+gs.length+' done'})),
-    S.view === 'week' ? dayStrip(c, m) : null,
-    list, foot, rm, add);
-}
-function hoursEl(c){
-  var ms = orderedMembers(c), dk = dayKey(S.cursor), can = canAct(c);
-  var isToday = sameDay(S.cursor, today()), nowH = new Date().getHours(), past = S.cursor < today();
-  var lo = 7, hi = 23;
-  if (S.allHours){ lo = 0; hi = 23; }
-  else c.goals.forEach(function(g){ if (g.horizon === 'hour' && g.period === dk && g.hour != null){ lo = Math.min(lo, g.hour); hi = Math.max(hi, g.hour); } });
-  var grid = h('div', {class:'tc', style:'grid-template-columns:76px repeat('+ms.length+',minmax(170px,1fr))'});
-  grid.appendChild(h('div', {class:'hd hr', text:''}));
-  ms.forEach(function(m){ grid.appendChild(h('div', {class:'hd'}, m.name, c.me && c.me.id === m.id ? h('span', {class:'you', text:'You'}) : null)); });
-  for (var hr = lo; hr <= hi; hr++){
-    (function(hr){
-      var now = isToday && hr === nowH, gone = past || (isToday && hr < nowH);
-      grid.appendChild(h('div', {class:'hr'+(now ? ' now' : '')}, hourLabel(hr), now ? h('span', {class:'sr', text:' (now)'}) : null));
-      ms.forEach(function(m){
-        var mine = !!(c.me && c.me.id === m.id);
-        var gs = c.goals.filter(function(g){ return g.owner === m.id && g.horizon === 'hour' && g.period === dk && g.hour === hr; })
-          .sort(function(a,b){ return a.createdAt-b.createdAt; });
-        var cell = h('div', {class:'cell'+(now ? ' now' : gone ? ' past' : '')});
-        if (gs.length) cell.appendChild(h('ul', null, gs.map(function(g){ return goalRow(c, g, mine); })));
-        else if (mine && can){
-          var id = 'hr-'+dk+'-'+hr;
-          cell.appendChild(h('form', {class:'hrform', onsubmit:function(e){ e.preventDefault(); var el = document.getElementById(id); var v = el.value; el.value = ''; addGoal('hour', v, hr); }},
-            h('label', {class:'sr', for:id, text:'Plan for '+hourLabel(hr)}),
-            h('input', {id:id, class:'hrinp', 'data-keep':true, maxlength:'200', autocomplete:'off', enterkeyhint:'done', placeholder:'Plan this hour'})));
-        } else cell.appendChild(h('span', {class:'dash', 'aria-hidden':'true', text:'—'}));
-        grid.appendChild(cell);
-      });
-    })(hr);
-  }
-  return h('section', {'aria-label':'Hour by hour', class:'maincol'},
-    h('div', {class:'tcbar'},
-      h('span', {text:can ? 'Type what you will do in an hour and press Enter. Punch it when it is done.' : 'Each row is an hour. A filled punch means done.'}),
-      h('button', {type:'button', class:'btn ghost sm', 'aria-pressed':String(S.allHours), onclick:function(){ S.allHours = !S.allHours; render(); }}, S.allHours ? 'Show 7 AM to 11 PM' : 'Show all 24 hours')),
-    h('div', {class:'tcwrap', id:'tcwrap', tabindex:'0', role:'region', 'aria-label':'Hourly timecard'}, grid));
-}
-function feedEl(c){
-  var can = canAct(c), id = 'checkin-'+weekKey(S.cursor);
-  var form = can ? h('form', {onsubmit:function(e){ e.preventDefault(); var el = document.getElementById(id); var v = el.value; el.value = ''; postCheckin(v); }},
-    h('label', {class:'sr', for:id, text:'Your check-in'}),
-    h('textarea', {id:id, class:'inp', 'data-keep':true, maxlength:'500', placeholder:'Where are you at? Be honest.'}),
-    h('button', {type:'submit', class:'btn', text:'Post check-in'})) : null;
-  var posts = c.checkins.slice().sort(function(a,b){ return b.at-a.at; }).map(function(p){
-    var d = new Date(p.at);
-    var when = DOW[d.getDay()].slice(0,3)+' '+d.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
-    var mine = c.me && p.from === c.me.id;
-    return h('li', {class:'post'},
-      h('div', {class:'phead'}, h('b', {text:nameOf(c, p.from)}),
-        h('span', null, when, mine && can ? h('button', {type:'button', class:'x', 'aria-label':'Delete your check-in', onclick:function(){ deleteCheckin(p); }}, '×') : null)),
-      h('p', {class:'ptext', text:p.text}));
-  });
-  return h('aside', {class:'feed', 'aria-labelledby':'feed-h'},
-    h('h2', {id:'feed-h', text:'Check-ins this week'}),
-    form,
-    posts.length ? h('ul', null, posts) : h('p', {class:'empty', text:'No check-ins yet this week.'}));
-}
-function panelEl(){
-  var keyBox = null;
-  if (S.showKey){
-    keyBox = h('div', {class:'keybox'},
-      h('label', {class:'sr', for:'key-link', text:'Your personal link'}),
-      h('input', {id:'key-link', class:'inp', readonly:true, value:keyLink(), onfocus:function(e){ e.target.select(); }}),
-      h('p', {class:'warn', text:'This link signs in as you. Open it on your other device and do not send it to anyone else.'}),
-      h('div', {class:'prow'},
-        h('button', {type:'button', class:'btn sm', onclick:function(){ copy(keyLink(), 'Personal link copied.'); }}, 'Copy my personal link'),
-        h('button', {type:'button', class:'btn ghost sm', onclick:function(){ S.showKey = false; render(); }}, 'Hide')));
-  }
-  return h('section', {class:'panel', 'aria-labelledby':'panel-h'},
-    h('h2', {id:'panel-h', text:'Friends and devices'}),
-    h('div', {class:'prow'},
-      h('p', {text:'Add a friend: send them the invite link. Anyone with it can see the board and join, so keep it in the group.'}),
-      h('button', {type:'button', class:'btn sm', onclick:function(){ copy(inviteLink(), 'Invite link copied. Send it to your friends.'); }}, 'Copy invite link')),
-    h('div', {class:'prow'},
-      h('p', {text:'This device remembers you. To use the board as yourself on another phone or laptop, open your personal link there.'}),
-      S.showKey ? null : h('button', {type:'button', class:'btn ghost sm', onclick:function(){ S.showKey = true; render(); }}, 'Use on another device')),
-    keyBox,
-    h('div', {class:'prow'},
-      S.confirmLeave
-        ? [h('p', {text:'Leave the board? Your card, goals and check-ins are deleted for everyone.'}),
-           h('button', {type:'button', class:'linkbtn', onclick:leave}, 'Yes, leave'),
-           h('button', {type:'button', class:'linkbtn', onclick:function(){ S.confirmLeave = false; render(); }}, 'Cancel')]
-        : h('button', {type:'button', class:'linkbtn', onclick:function(){ S.confirmLeave = true; render(); }}, 'Leave the board')));
+      h('label', {class:'sr', for:'join-name', text:'Your name'}),
+      h('input', {id:'join-name', class:'field', 'data-keep':true, maxlength:'24', autocomplete:'off', placeholder:'Your name'}),
+      h('button', {type:'submit', class:'go', text:'Join'})));
 }
 
 /* ---------- paint ---------- */
 function saveUi(){
-  var o = {vals:{}, focus:null, sx:0};
+  var o = {vals:{}, focus:null};
   document.querySelectorAll('[data-keep]').forEach(function(el){ o.vals[el.id] = el.value; });
   var a = document.activeElement;
   if (a && a.id && a.hasAttribute && a.hasAttribute('data-keep')) o.focus = {id:a.id, s:a.selectionStart, e:a.selectionEnd};
-  var w = document.getElementById('tcwrap'); if (w) o.sx = w.scrollLeft;
   return o;
 }
 function restoreUi(o){
   for (var id in o.vals){ var el = document.getElementById(id); if (el && o.vals[id]) el.value = o.vals[id]; }
   if (o.focus){ var f = document.getElementById(o.focus.id); if (f){ f.focus({preventScroll:true}); try { f.setSelectionRange(o.focus.s, o.focus.e); } catch(e){} } }
-  var w = document.getElementById('tcwrap'); if (w && o.sx) w.scrollLeft = o.sx;
 }
 function paint(){
   var ui = saveUi();
-  var c = ctx();
-  var main = h('main', {class:'wrap'});
-  append(main, noticeEl());
+  var page = h('div', {class:'page'}, topEl());
   var gate = S.status === 'nocode' || S.status === 'badcode';
-  if (!gate && !S.loaded){
-    append(main, h('p', {class:'empty', text:S.status === 'offline' ? '' : 'Opening the board…'}));
-  } else {
-    if (gate) append(main, gateEl());
-    else if (!S.me) append(main, joinEl());
-    if (c.example) append(main, h('p', {class:'exflag'}, h('b', {text:'Example board. '}),
-      gate ? 'Alex, Sam and Jordan are made up to show how it works.' : 'Alex, Sam and Jordan are made up to show how it works. They disappear when the first real person joins.'));
-    append(main, navEl());
-    append(main, h('div', {class:'cols'},
-      h('div', {class:'maincol'}, tallyEl(c),
-        S.view === 'hours' ? hoursEl(c) : h('section', {class:'cards', 'aria-label':'Everyone’s goals'}, orderedMembers(c).map(function(m){ return cardEl(c, m); }))),
-      feedEl(c)));
-    if (!c.example && S.me) append(main, panelEl());
+  if (gate) append(page, gateEl());
+  else if (!S.loaded) append(page, h('p', {class:S.status === 'offline' ? 'status' : 'none', text:S.status === 'offline' ? "Can't reach the board. Check your connection." : 'Loading…'}));
+  else if (!S.me) append(page, joinEl());
+  else {
+    var v = viewed(), mine = v.id === S.me.id, t = today();
+    if (S.menu) append(page, menuEl());
+    if (S.status === 'offline') append(page, h('p', {class:'status', text:'Offline. This may be out of date.'}));
+    append(page, peopleEl(v));
+    append(page, calEl(v));
+    var dayTitle = (sameDay(S.cursor, t) ? 'Today' : DOW[S.cursor.getDay()])+', '+md(S.cursor);
+    append(page, listEl(dayTitle, dayGoals(v.id, S.cursor), mine, 'day', dayKey(S.cursor), 'Add a goal, or "3pm gym" for a time', 'Nothing for this day.'));
+    append(page, listEl(weekKey(S.cursor) === weekKey(t) ? 'This week' : 'Week of '+md(monday(S.cursor)), weekGoals(v.id), mine, 'week', weekKey(S.cursor), 'Add a goal for the week', 'Nothing for this week.'));
+    if (!mine && S.group && S.group.owner === S.me.id){
+      append(page, S.confirm === v.id
+        ? h('div', {class:'mrow'}, h('p', {text:'Remove '+v.name+' and their goals?'}),
+            h('button', {type:'button', class:'link danger', onclick:function(){ removeMember(v.id); }}, 'Yes, remove'),
+            h('button', {type:'button', class:'link quiet', onclick:function(){ S.confirm = null; render(); }}, 'Cancel'))
+        : h('div', null, h('button', {type:'button', class:'link quiet', onclick:function(){ S.confirm = v.id; render(); }}, 'Remove '+v.name+' from the board')));
+    }
   }
-  var kids = [mastEl(c), main];
+  var kids = [page];
   if (S.toast) kids.push(h('div', {class:'toast', role:'status', text:S.toast}));
   app.replaceChildren.apply(app, kids);
   restoreUi(ui);
@@ -610,26 +444,21 @@ function render(){
   raf = requestAnimationFrame(function(){ raf = 0; paint(); });
 }
 
-/* ---------- routing, clock, boot ---------- */
+/* ---------- invite links, clock, boot ---------- */
 function cleanHash(){
-  S.view = 'week';
-  try { history.replaceState(null, '', location.pathname + location.search + '#week'); } catch(e){ location.hash = 'week'; }
+  try { history.replaceState(null, '', location.pathname + location.search); } catch(e){ location.hash = ''; }
 }
 function readHash(){
   var v = location.hash.replace(/^#/, ''), m;
-  if ((m = /^key=([A-Za-z0-9]{16,64})\.([A-Za-z0-9]{32,128})$/.exec(v))){
-    setCode(m[1]); setToken(m[2]); cleanHash(); return true;
-  }
+  if ((m = /^key=([A-Za-z0-9]{16,64})\.([A-Za-z0-9]{32,128})$/.exec(v))){ setCode(m[1]); setToken(m[2]); cleanHash(); return true; }
   if ((m = /^join=([A-Za-z0-9]{16,64})$/.exec(v))){
     if (m[1] !== S.code){ setCode(m[1]); setToken(null); }
     cleanHash(); return true;
   }
-  S.view = v === 'day' || v === 'hours' ? v : 'week';
   return false;
 }
 window.addEventListener('hashchange', function(){
-  if (readHash()){ S.status = 'loading'; S.loaded = false; lastSig = null; load(); }
-  render();
+  if (readHash()){ S.status = 'loading'; S.loaded = false; lastSig = null; load(); render(); }
 });
 document.addEventListener('visibilitychange', function(){ if (document.visibilityState === 'visible') load(); });
 window.addEventListener('online', function(){ load(); });
