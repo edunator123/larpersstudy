@@ -180,15 +180,16 @@ function parseTime(text){
   if (m) return {hour:Number(m[1]), text:m[2]};
   return null;
 }
-function addGoal(scope, text){
+function addGoal(scope, text, day){
   text = text.trim().slice(0,200);
   if (!text || !S.me) return;
-  var wk = weekKey(S.cursor), horizon = scope, hour = null;
+  day = day || S.cursor;
+  var horizon = scope, hour = null;
   if (scope === 'day'){
     var t = parseTime(text);
     if (t){ horizon = 'hour'; hour = t.hour; text = t.text; }
   }
-  call('oth_add_goal', {p_token:S.token, p_horizon:horizon, p_week:wk, p_period:scope === 'week' ? wk : dayKey(S.cursor), p_hour:hour, p_text:text});
+  call('oth_add_goal', {p_token:S.token, p_horizon:horizon, p_week:weekKey(day), p_period:scope === 'week' ? weekKey(day) : dayKey(day), p_hour:hour, p_text:text});
 }
 function toggleGoal(g){
   once('g:'+g.id, function(){
@@ -269,135 +270,128 @@ function weekGoals(mid){
   return S.goals.filter(function(g){ return g.owner === mid && g.horizon === 'week' && g.period === wk; }).sort(function(a,b){ return a.createdAt-b.createdAt; });
 }
 function count(gs){ return gs.filter(function(g){ return g.done; }).length+'/'+gs.length; }
-function isLate(g){
-  if (g.done || g.hour == null) return false;
-  return Date.now() >= parseKey(g.period).getTime() + (g.hour+1)*36e5;
-}
-
 /* ---------- views ---------- */
-function topEl(){
-  var dot = S.status === 'live' ? 'on' : S.status === 'offline' ? 'off' : '';
-  return h('header', {class:'top'},
-    h('h1', {text:'On the Hook'}),
-    S.me ? h('button', {type:'button', class:'me', 'aria-expanded':String(S.menu), onclick:function(){ S.menu = !S.menu; S.renaming = false; S.showKey = false; S.confirm = null; render(); }},
-      h('span', {class:'dot '+dot, title:S.status === 'live' ? 'Connected' : 'Not connected'}), S.me.name) : null);
+var SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+function rangeLabel(){
+  var mon = monday(S.cursor), sun = addDays(mon,6);
+  var out = md(mon)+' – '+(mon.getMonth() === sun.getMonth() ? sun.getDate() : md(sun));
+  return sun.getFullYear() === new Date().getFullYear() ? out : out+', '+sun.getFullYear();
 }
-function menuEl(){
-  var rows = [];
-  rows.push(S.renaming
-    ? h('form', {class:'inline', onsubmit:function(e){ e.preventDefault(); rename(document.getElementById('rename-name').value); }},
-        h('label', {class:'sr', for:'rename-name', text:'Your name'}),
-        h('input', {id:'rename-name', class:'field', 'data-keep':true, maxlength:'24', value:S.me.name, autocomplete:'off'}),
-        h('button', {type:'submit', class:'link', text:'Save'}))
-    : h('div', {class:'mrow'}, h('button', {type:'button', class:'link', onclick:function(){ S.renaming = true; render(); }}, 'Change my name')));
-  rows.push(h('div', {class:'mrow'},
-    h('button', {type:'button', class:'link', onclick:function(){ copy(inviteLink(), 'Invite link copied.'); }}, 'Copy invite link'),
-    h('p', {text:'Send it to friends. Anyone with it can see the board.'})));
-  if (S.showKey){
-    rows.push(h('div', {style:'display:grid;gap:8px'},
-      h('label', {class:'sr', for:'key-link', text:'Your personal link'}),
-      h('input', {id:'key-link', class:'field box', readonly:true, value:keyLink(), onfocus:function(e){ e.target.select(); }}),
-      h('p', {class:'note', text:'This link signs in as you. Open it on your other device. Do not send it to anyone.'}),
-      h('div', null, h('button', {type:'button', class:'link', onclick:function(){ copy(keyLink(), 'Personal link copied.'); }}, 'Copy'))));
-  } else {
-    rows.push(h('div', {class:'mrow'},
-      h('button', {type:'button', class:'link', onclick:function(){ S.showKey = true; render(); }}, 'Use on another device'),
-      h('p', {text:'Sign in as you on a second phone or laptop.'})));
-  }
-  rows.push(S.confirm === 'leave'
-    ? h('div', {class:'mrow'}, h('p', {text:'Leave and delete your goals for everyone?'}),
-        h('button', {type:'button', class:'link danger', onclick:function(){ removeMember(S.me.id); }}, 'Yes, leave'),
-        h('button', {type:'button', class:'link quiet', onclick:function(){ S.confirm = null; render(); }}, 'Cancel'))
-    : h('div', {class:'mrow'}, h('button', {type:'button', class:'link quiet', onclick:function(){ S.confirm = 'leave'; render(); }}, 'Leave the board')));
-  return h('section', {class:'menu', 'aria-label':'Settings'}, rows);
+function allGoals(mid){
+  var wk = weekKey(S.cursor);
+  return S.goals.filter(function(g){ return g.owner === mid && g.week === wk; });
+}
+function headEl(){
+  var thisWeek = weekKey(S.cursor) === weekKey(today());
+  return h('header', {class:'head'},
+    h('h1', {class:'title', text:rangeLabel()}),
+    h('div', {class:'tools'},
+      thisWeek ? null : h('button', {type:'button', onclick:function(){ moveCursor(today()); }}, 'Today'),
+      h('button', {type:'button', class:'arrow', 'aria-label':'Previous week', onclick:function(){ moveCursor(addDays(S.cursor,-7)); }}, '‹'),
+      h('button', {type:'button', class:'arrow', 'aria-label':'Next week', onclick:function(){ moveCursor(addDays(S.cursor,7)); }}, '›'),
+      h('button', {type:'button', 'aria-expanded':String(S.menu), 'aria-label':'Menu', onclick:function(){ S.menu = !S.menu; S.renaming = false; S.showKey = false; S.confirm = null; render(); }}, S.menu ? 'Close' : 'Menu')));
 }
 function peopleEl(v){
   if (S.members.length < 2) return null;
   var ms = S.members.slice();
-  if (S.me) ms.sort(function(a,b){ return (b.id === S.me.id) - (a.id === S.me.id); });
+  ms.sort(function(a,b){ return (b.id === S.me.id) - (a.id === S.me.id); });
   return h('nav', {class:'people', 'aria-label':'People'}, ms.map(function(m){
-    var gs = dayGoals(m.id, S.cursor), mine = S.me && m.id === S.me.id;
-    return h('button', {type:'button', class:'person'+(v && v.id === m.id ? ' on' : ''), 'aria-pressed':String(!!(v && v.id === m.id)),
+    var gs = allGoals(m.id), mine = m.id === S.me.id;
+    return h('button', {type:'button', class:'person'+(v.id === m.id ? ' on' : ''), 'aria-pressed':String(v.id === m.id),
       onclick:function(){ S.who = mine ? null : m.id; S.confirm = null; render(); }},
       mine ? 'You' : m.name, gs.length ? h('small', {text:count(gs)}) : null);
   }));
 }
-function calEl(v){
-  var mon = monday(S.cursor), t = today(), days = [];
-  for (var i=0;i<7;i++){
-    (function(d){
-      var gs = v ? dayGoals(v.id, d) : [], done = gs.filter(function(g){ return g.done; }).length;
-      var cls = 'day'+(sameDay(d,t) ? ' today' : '')+(sameDay(d,S.cursor) ? ' sel' : '')+(gs.length ? (done === gs.length ? ' has all' : ' has') : '');
-      days.push(h('button', {type:'button', class:cls, 'aria-pressed':String(sameDay(d,S.cursor)),
-        'aria-label':DOW[d.getDay()]+', '+md(d)+(gs.length ? ', '+done+' of '+gs.length+' done' : ''),
-        onclick:function(){ moveCursor(d); }},
-        h('span', {class:'w', text:DOW[d.getDay()].charAt(0)}), h('span', {class:'n', text:String(d.getDate())}), h('span', {class:'m'})));
-    })(addDays(mon,i));
+function menuEl(v){
+  var rows = [], mine = v.id === S.me.id;
+  rows.push(S.renaming
+    ? h('form', {onsubmit:function(e){ e.preventDefault(); rename(document.getElementById('rename-name').value); }},
+        h('label', {class:'sr', for:'rename-name', text:'Your name'}),
+        h('input', {id:'rename-name', 'data-keep':true, maxlength:'24', value:S.me.name, autocomplete:'off'}),
+        h('button', {type:'submit', text:'Save'}))
+    : h('div', null, h('button', {type:'button', onclick:function(){ S.renaming = true; render(); }}, 'Change name'), h('p', {text:'You are '+S.me.name+'.'})));
+  rows.push(h('div', null,
+    h('button', {type:'button', onclick:function(){ copy(inviteLink(), 'Invite link copied.'); }}, 'Copy invite link'),
+    h('p', {text:'Anyone with it can see this board.'})));
+  rows.push(S.showKey
+    ? h('div', null,
+        h('label', {class:'sr', for:'key-link', text:'Your personal link'}),
+        h('input', {id:'key-link', readonly:true, value:keyLink(), onfocus:function(e){ e.target.select(); }}),
+        h('button', {type:'button', onclick:function(){ copy(keyLink(), 'Personal link copied.'); }}, 'Copy'),
+        h('p', {text:'Signs in as you. Open it on your other device and do not share it.'}))
+    : h('div', null,
+        h('button', {type:'button', onclick:function(){ S.showKey = true; render(); }}, 'Use on another device')));
+  if (!mine && S.group && S.group.owner === S.me.id){
+    rows.push(S.confirm === v.id
+      ? h('div', null, h('p', {text:'Remove '+v.name+' and their goals?'}),
+          h('button', {type:'button', onclick:function(){ removeMember(v.id); }}, 'Yes, remove'),
+          h('button', {type:'button', class:'quiet', onclick:function(){ S.confirm = null; render(); }}, 'Cancel'))
+      : h('div', null, h('button', {type:'button', class:'quiet', onclick:function(){ S.confirm = v.id; render(); }}, 'Remove '+v.name)));
   }
-  var FULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-  return h('section', {class:'cal', 'aria-label':'Week'},
-    h('div', {class:'calhead'},
-      h('span', {class:'month', text:FULL[S.cursor.getMonth()]+' '+S.cursor.getFullYear()}),
-      h('div', {class:'calnav'},
-        sameDay(S.cursor, t) ? null : h('button', {type:'button', class:'todaybtn', onclick:function(){ moveCursor(today()); }}, 'Today'),
-        h('button', {type:'button', class:'arrow', 'aria-label':'Previous week', onclick:function(){ moveCursor(addDays(S.cursor,-7)); }}, '‹'),
-        h('button', {type:'button', class:'arrow', 'aria-label':'Next week', onclick:function(){ moveCursor(addDays(S.cursor,7)); }}, '›'))),
-    h('div', {class:'days'}, days));
+  rows.push(S.confirm === 'leave'
+    ? h('div', null, h('p', {text:'Leave and delete your goals for everyone?'}),
+        h('button', {type:'button', onclick:function(){ removeMember(S.me.id); }}, 'Yes, leave'),
+        h('button', {type:'button', class:'quiet', onclick:function(){ S.confirm = null; render(); }}, 'Cancel'))
+    : h('div', null, h('button', {type:'button', class:'quiet', onclick:function(){ S.confirm = 'leave'; render(); }}, 'Leave board')));
+  return h('section', {class:'menu', 'aria-label':'Menu'}, rows);
 }
 function itemEl(g, mine){
   var nudgers = [], iDid = false;
   S.reacts.forEach(function(r){
     if (r.goal !== g.id) return;
-    if (S.me && r.from === S.me.id) iDid = true; else nudgers.push(nameOf(r.from));
+    if (r.from === S.me.id) iDid = true; else nudgers.push(nameOf(r.from));
   });
-  var check = mine
-    ? h('button', {type:'button', class:'check', 'aria-pressed':String(g.done), 'aria-label':(g.done ? 'Mark not done: ' : 'Mark done: ')+g.text, onclick:function(){ toggleGoal(g); }})
-    : h('span', {class:'check', role:'img', 'aria-label':g.done ? 'Done' : 'Not done'});
+  var inner = [g.hour != null ? h('span', {class:'time', text:hourLabel(g.hour)}) : null, g.text,
+    mine && !g.done && nudgers.length ? h('span', {class:'sub', text:listNames(nudgers)+' nudged you'}) : null];
+  var txt = mine
+    ? h('button', {type:'button', class:'txt', 'aria-pressed':String(g.done), title:g.done ? 'Mark not done' : 'Mark done', onclick:function(){ toggleGoal(g); }}, inner)
+    : h('span', {class:'txt'}, inner);
   var act = null;
   if (mine) act = h('button', {type:'button', class:'del', 'aria-label':'Delete: '+g.text, onclick:function(){ deleteGoal(g); }}, '×');
-  else if (S.me && !g.done) act = h('button', {type:'button', class:'nudge', 'aria-pressed':String(iDid), onclick:function(){ nudge(g); }}, iDid ? 'Nudged' : 'Nudge');
-  return h('li', {class:'item'+(g.done ? ' done' : '')},
-    check,
-    h('span', {class:'txt'},
-      g.hour != null ? h('span', {class:'time'+(isLate(g) ? ' late' : ''), text:hourLabel(g.hour)}) : null,
-      g.text,
-      mine && !g.done && nudgers.length ? h('span', {class:'sub', text:listNames(nudgers)+' nudged you'}) : null),
-    act);
+  else if (!g.done) act = h('button', {type:'button', class:'nudge', 'aria-pressed':String(iDid), onclick:function(){ nudge(g); }}, iDid ? 'nudged' : 'nudge');
+  return h('li', {class:'item'+(g.done ? ' done' : '')}, txt, act);
 }
-function listEl(title, gs, mine, scope, key, hint, emptyText){
-  var id = 'add-'+scope+'-'+key;
-  return h('section', {class:'sec'},
-    h('h2', null, title, gs.length ? h('span', {text:count(gs)}) : null),
-    gs.length ? h('ul', null, gs.map(function(g){ return itemEl(g, mine); })) : (mine ? null : h('p', {class:'none', text:emptyText})),
-    mine ? h('form', {class:'add', onsubmit:function(e){ e.preventDefault(); var el = document.getElementById(id); var v = el.value; el.value = ''; addGoal(scope, v); }},
-      h('span', {class:'plus', 'aria-hidden':'true', text:'+'}),
-      h('label', {class:'sr', for:id, text:'Add a goal: '+title}),
-      h('input', {id:id, class:'field', 'data-keep':true, maxlength:'200', autocomplete:'off', enterkeyhint:'done', placeholder:hint}),
-      h('button', {type:'submit', class:'addbtn', text:'Add'})) : null);
+function listEl(gs, mine, scope, day, label){
+  var id = 'add-'+scope+'-'+(scope === 'week' ? weekKey(day) : dayKey(day));
+  return [
+    gs.length ? h('ul', null, gs.map(function(g){ return itemEl(g, mine); })) : null,
+    mine ? h('form', {onsubmit:function(e){ e.preventDefault(); var el = document.getElementById(id); var val = el.value; el.value = ''; addGoal(scope, val, day); }},
+      h('label', {class:'sr', for:id, text:'Add a goal for '+label}),
+      h('input', {id:id, class:'addin', 'data-keep':true, maxlength:'200', autocomplete:'off', enterkeyhint:'done', placeholder:'+'})) : (gs.length ? null : h('p', {class:'empty', text:'–'}))
+  ];
 }
-function gateEl(){
-  var bad = S.status === 'badcode';
-  return h('section', {class:'card'},
-    h('h2', {text:bad ? 'That link did not work.' : 'You need an invite link.'}),
-    h('p', {text:bad ? 'Ask your friend to send it again, then paste it here.' : 'This is a private board for a group of friends. Paste the link one of them sent you.'}),
-    h('form', {onsubmit:function(e){ e.preventDefault(); useInvite(document.getElementById('gate-link').value); }},
-      h('label', {class:'sr', for:'gate-link', text:'Invite link'}),
-      h('input', {id:'gate-link', class:'field', 'data-keep':true, autocomplete:'off', placeholder:'Paste invite link'}),
-      h('button', {type:'submit', class:'go', text:'Open'})));
+function boardEl(){
+  var v = viewed(), mine = v.id === S.me.id, mon = monday(S.cursor), t = today(), cols = [];
+  for (var i=0;i<7;i++){
+    (function(d){
+      var isToday = sameDay(d,t);
+      cols.push(h('section', {class:'col'+(isToday ? ' today' : ''), id:isToday ? 'today' : null},
+        h('h2', {class:'label'}, h('span', {text:SHORT[d.getDay()]+(isToday ? ' · today' : '')}), h('b', {text:String(d.getDate())})),
+        listEl(dayGoals(v.id, d), mine, 'day', d, DOW[d.getDay()])));
+    })(addDays(mon,i));
+  }
+  return h('div', {class:'page'},
+    headEl(),
+    peopleEl(v),
+    S.menu ? menuEl(v) : null,
+    S.status === 'offline' ? h('p', {class:'note', text:'Offline. This may be out of date.'}) : null,
+    h('main', {class:'week'}, cols),
+    h('section', {class:'weekly'},
+      h('h2', {class:'label'}, h('span', {text:'Any day this week'})),
+      listEl(weekGoals(v.id), mine, 'week', S.cursor, 'this week')));
 }
-function joinEl(){
-  var names = S.members.map(function(m){ return m.name; });
-  return h('section', {class:'card'},
-    h('h2', {text:'What should we call you?'}),
-    h('p', {text:names.length ? 'On the board: '+listNames(names)+'. If one of those is you on another device, use "Use on another device" there instead of joining twice.'
-      : 'You are the first one here. Add your goals, then invite your friends.'}),
-    h('form', {onsubmit:function(e){ e.preventDefault(); join(document.getElementById('join-name').value); }},
-      h('label', {class:'sr', for:'join-name', text:'Your name'}),
-      h('input', {id:'join-name', class:'field', 'data-keep':true, maxlength:'24', autocomplete:'off', placeholder:'Your name'}),
-      h('button', {type:'submit', class:'go', text:'Join'})));
+function soloEl(placeholder, id, button, note, onsubmit, maxlength){
+  return h('div', {class:'solo'},
+    h('h1', {text:'On the Hook'}),
+    h('form', {onsubmit:function(e){ e.preventDefault(); onsubmit(document.getElementById(id).value); }},
+      h('label', {class:'sr', for:id, text:placeholder}),
+      h('input', {id:id, 'data-keep':true, autocomplete:'off', maxlength:maxlength, placeholder:placeholder}),
+      h('button', {type:'submit', text:button})),
+    note ? h('p', {text:note}) : null);
 }
 
 /* ---------- paint ---------- */
+var scrolledToToday = false;
 function saveUi(){
   var o = {vals:{}, focus:null};
   document.querySelectorAll('[data-keep]').forEach(function(el){ o.vals[el.id] = el.value; });
@@ -410,34 +404,26 @@ function restoreUi(o){
   if (o.focus){ var f = document.getElementById(o.focus.id); if (f){ f.focus({preventScroll:true}); try { f.setSelectionRange(o.focus.s, o.focus.e); } catch(e){} } }
 }
 function paint(){
-  var ui = saveUi();
-  var page = h('div', {class:'page'}, topEl());
-  var gate = S.status === 'nocode' || S.status === 'badcode';
-  if (gate) append(page, gateEl());
-  else if (!S.loaded) append(page, h('p', {class:S.status === 'offline' ? 'status' : 'none', text:S.status === 'offline' ? "Can't reach the board. Check your connection." : 'Loading…'}));
-  else if (!S.me) append(page, joinEl());
-  else {
-    var v = viewed(), mine = v.id === S.me.id, t = today();
-    if (S.menu) append(page, menuEl());
-    if (S.status === 'offline') append(page, h('p', {class:'status', text:'Offline. This may be out of date.'}));
-    append(page, peopleEl(v));
-    append(page, calEl(v));
-    var dayTitle = (sameDay(S.cursor, t) ? 'Today' : DOW[S.cursor.getDay()])+', '+md(S.cursor);
-    append(page, listEl(dayTitle, dayGoals(v.id, S.cursor), mine, 'day', dayKey(S.cursor), 'Add a goal, or "3pm gym" for a time', 'Nothing for this day.'));
-    append(page, listEl(weekKey(S.cursor) === weekKey(t) ? 'This week' : 'Week of '+md(monday(S.cursor)), weekGoals(v.id), mine, 'week', weekKey(S.cursor), 'Add a goal for the week', 'Nothing for this week.'));
-    if (!mine && S.group && S.group.owner === S.me.id){
-      append(page, S.confirm === v.id
-        ? h('div', {class:'mrow'}, h('p', {text:'Remove '+v.name+' and their goals?'}),
-            h('button', {type:'button', class:'link danger', onclick:function(){ removeMember(v.id); }}, 'Yes, remove'),
-            h('button', {type:'button', class:'link quiet', onclick:function(){ S.confirm = null; render(); }}, 'Cancel'))
-        : h('div', null, h('button', {type:'button', class:'link quiet', onclick:function(){ S.confirm = v.id; render(); }}, 'Remove '+v.name+' from the board')));
-    }
+  var ui = saveUi(), page, board = false;
+  if (S.status === 'badcode') page = soloEl('Paste invite link', 'gate-link', 'Open', 'That link did not work. Ask your friend to send it again.', useInvite, null);
+  else if (S.status === 'nocode') page = soloEl('Paste invite link', 'gate-link', 'Open', 'This board is private. A friend on it can send you the link.', useInvite, null);
+  else if (!S.loaded) page = h('div', {class:'solo'}, h('p', {text:S.status === 'offline' ? "Can't reach the board. Check your connection." : ''}));
+  else if (!S.me){
+    var names = S.members.map(function(m){ return m.name; });
+    page = soloEl('Your name', 'join-name', 'Join',
+      names.length ? 'Here already: '+listNames(names)+'. If that is you on another device, open Menu there and choose "Use on another device" instead of joining twice.' : null, join, '24');
   }
+  else { page = boardEl(); board = true; }
   var kids = [page];
   if (S.toast) kids.push(h('div', {class:'toast', role:'status', text:S.toast}));
   app.replaceChildren.apply(app, kids);
   restoreUi(ui);
   if (S.renaming){ var r = document.getElementById('rename-name'); if (r && document.activeElement !== r) r.focus(); }
+  if (board && !scrolledToToday){
+    scrolledToToday = true;                       // on a phone the days stack, so start at today
+    var el = document.getElementById('today');
+    if (el && window.innerWidth <= 900) el.scrollIntoView({block:'start'});
+  }
 }
 function render(){
   if (raf) return;

@@ -1,22 +1,21 @@
 # On the Hook
 
-A minimal shared goal tracker for a group of friends. One screen: a week
-calendar, your list for the day, and your list for the week. Tap a friend's
-name to see theirs.
+A bare weekly planner shared by a group of friends. The whole week is on one
+screen, one column per day, plus a list for goals that can happen any day.
 
 ## How it works
 
 - **No accounts.** One private invite link opens the board. Each friend types a
   name once and that phone or laptop remembers them.
-- **Day and week goals.** Pick a day on the calendar and add goals for it, or
-  add goals for the whole week.
+- **Add a goal.** Type on the `+` line under any day and press Enter.
+- **Finish a goal.** Click it. Click again to undo.
 - **Times.** Start a goal with a time, such as `3pm gym` or `14:00 lab`, and it
-  is placed at that hour and sorted in order.
-- **Friends.** Tap a name to see that person's lists. You can nudge a goal they
-  have not finished; they see who nudged them.
+  is sorted into that hour.
+- **Friends.** Click a name at the top to see that person's week. You can nudge
+  anything they have not finished; they see who nudged them.
 - **Live.** Changes show up for everyone within a moment.
-- **Other devices.** Tap your name, then "Use on another device", for a personal
-  link that signs in as you somewhere else. Do not share that one.
+- **Other devices.** Menu, then "Use on another device", gives a personal link
+  that signs in as you somewhere else. Do not share that one.
 
 Anyone with the invite link can see the board and join it, so keep the link
 inside the group. The first person to join can remove people.
